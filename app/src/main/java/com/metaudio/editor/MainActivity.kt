@@ -1,53 +1,42 @@
 
 package com.metaudio.editor
 
-import android.content.Context
 import android.content.Intent
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
-import android.media.MediaMetadataRetriever
-
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-
 import com.metaudio.editor.ui.theme.*
-
 import kotlinx.coroutines.delay
 
-// AUDIO DATA
-
-data class AudioTrack(
+data class AudioItem(
     val uri: Uri,
     val title: String,
     val artist: String,
     val album: String,
     val duration: Long
 )
-
-// MAIN ACTIVITY
 
 class MainActivity : ComponentActivity() {
 
@@ -62,126 +51,21 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// FEATURE DATA
-
-data class MetaFeature(
-    val title: String,
-    val subtitle: String,
-    val icon: ImageVector
-)
-
-// METADATA READER
-
-fun readAudioMetadata(
-    context: Context,
-    uri: Uri
-): AudioTrack {
-
-    var title = "Unknown Title"
-    var artist = "Unknown Artist"
-    var album = "Unknown Album"
-    var duration = 0L
-
-    val retriever = MediaMetadataRetriever()
-
-    try {
-        retriever.setDataSource(context, uri)
-
-        title = retriever.extractMetadata(
-            MediaMetadataRetriever.METADATA_KEY_TITLE
-        ) ?: getFileName(context, uri)
-
-        artist = retriever.extractMetadata(
-            MediaMetadataRetriever.METADATA_KEY_ARTIST
-        ) ?: "Unknown Artist"
-
-        album = retriever.extractMetadata(
-            MediaMetadataRetriever.METADATA_KEY_ALBUM
-        ) ?: "Unknown Album"
-
-        duration = retriever.extractMetadata(
-            MediaMetadataRetriever.METADATA_KEY_DURATION
-        )?.toLongOrNull() ?: 0L
-
-    } catch (e: Exception) {
-
-        title = getFileName(context, uri)
-
-    } finally {
-        try {
-            retriever.release()
-        } catch (_: Exception) {
-        }
-    }
-
-    return AudioTrack(
-        uri = uri,
-        title = title,
-        artist = artist,
-        album = album,
-        duration = duration
-    )
-}
-
-fun getFileName(
-    context: Context,
-    uri: Uri
-): String {
-
-    var name = "Unknown Audio"
-
-    try {
-        context.contentResolver.query(
-            uri,
-            arrayOf(OpenableColumns.DISPLAY_NAME),
-            null,
-            null,
-            null
-        )?.use { cursor ->
-
-            if (cursor.moveToFirst()) {
-                val index = cursor.getColumnIndex(
-                    OpenableColumns.DISPLAY_NAME
-                )
-
-                if (index >= 0) {
-                    name = cursor.getString(index)
-                        ?: name
-                }
-            }
-        }
-    } catch (_: Exception) {
-    }
-
-    return name.substringBeforeLast(".")
-}
-
-fun formatDuration(duration: Long): String {
-
-    val seconds = duration / 1000
-    val minutes = seconds / 60
-    val remaining = seconds % 60
-
-    return "%02d:%02d".format(minutes, remaining)
-}
-
-// MAIN APP
-
 @Composable
 fun MetaudioApp() {
 
     val context = androidx.compose.ui.platform.LocalContext.current
 
+    val audioList = remember {
+        mutableStateListOf<AudioItem>()
+    }
+
     var selectedTab by remember {
         mutableIntStateOf(0)
     }
 
-    val tracks = remember {
-        mutableStateListOf<AudioTrack>()
-    }
-
-    var currentIndex by remember {
-        mutableIntStateOf(-1)
+    var currentAudio by remember {
+        mutableStateOf<AudioItem?>(null)
     }
 
     var isPlaying by remember {
@@ -189,17 +73,18 @@ fun MetaudioApp() {
     }
 
     var currentPosition by remember {
-        mutableFloatStateOf(0f)
+        mutableLongStateOf(0L)
+    }
+
+    var totalDuration by remember {
+        mutableLongStateOf(0L)
     }
 
     val player = remember {
         ExoPlayer.Builder(context).build()
     }
 
-    // PLAYER LISTENER
-
     DisposableEffect(player) {
-
         val listener = object : Player.Listener {
 
             override fun onIsPlayingChanged(
@@ -208,11 +93,11 @@ fun MetaudioApp() {
                 isPlaying = playing
             }
 
-            override fun onMediaItemTransition(
-                mediaItem: MediaItem?,
-                reason: Int
+            override fun onPlaybackStateChanged(
+                state: Int
             ) {
-                currentIndex = player.currentMediaItemIndex
+                totalDuration = player.duration
+                    .takeIf { it > 0 } ?: 0L
             }
         }
 
@@ -224,24 +109,29 @@ fun MetaudioApp() {
         }
     }
 
-    // PROGRESS TRACKER
-
-    LaunchedEffect(player, currentIndex) {
-
+    LaunchedEffect(player) {
         while (true) {
-
-            currentPosition =
-                player.currentPosition.toFloat()
+            currentPosition = player.currentPosition
+                .coerceAtLeast(0L)
 
             delay(500)
         }
     }
 
-    // AUDIO FILE PICKER
+    fun playAudio(audio: AudioItem) {
+        currentAudio = audio
 
-    val audioPicker =
+        player.setMediaItem(
+            MediaItem.fromUri(audio.uri)
+        )
+
+        player.prepare()
+        player.play()
+    }
+
+    val musicPicker =
         rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.OpenMultipleDocuments()
+            ActivityResultContracts.OpenMultipleDocuments()
         ) { uris ->
 
             uris.forEach { uri ->
@@ -253,89 +143,57 @@ fun MetaudioApp() {
                             Intent.FLAG_GRANT_READ_URI_PERMISSION
                         )
                 } catch (_: Exception) {
+                    // Some providers may not support persistence.
                 }
 
-                if (tracks.none { it.uri == uri }) {
+                val retriever =
+                    MediaMetadataRetriever()
 
-                    tracks.add(
-                        readAudioMetadata(context, uri)
-                    )
+                try {
+                    retriever.setDataSource(context, uri)
+
+                    val title =
+                        retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_TITLE
+                        ) ?: getFileName(context, uri)
+
+                    val artist =
+                        retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_ARTIST
+                        ) ?: "Unknown Artist"
+
+                    val album =
+                        retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_ALBUM
+                        ) ?: "Unknown Album"
+
+                    val duration =
+                        retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_DURATION
+                        )?.toLongOrNull() ?: 0L
+
+                    if (audioList.none { it.uri == uri }) {
+                        audioList.add(
+                            AudioItem(
+                                uri = uri,
+                                title = title,
+                                artist = artist,
+                                album = album,
+                                duration = duration
+                            )
+                        )
+                    }
+
+                } catch (_: Exception) {
+                    // Skip unreadable audio files.
+                } finally {
+                    try {
+                        retriever.release()
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
-
-    fun openLibrary() {
-        audioPicker.launch(
-            arrayOf("audio/*")
-        )
-    }
-
-    fun playTrack(index: Int) {
-
-        if (index !in tracks.indices) return
-
-        currentIndex = index
-
-        player.setMediaItems(
-            tracks.map {
-                MediaItem.fromUri(it.uri)
-            },
-            index,
-            0L
-        )
-
-        player.prepare()
-        player.play()
-    }
-
-    fun togglePlayback() {
-
-        if (currentIndex < 0 && tracks.isNotEmpty()) {
-            playTrack(0)
-        } else if (player.isPlaying) {
-            player.pause()
-        } else {
-            player.play()
-        }
-    }
-
-    val features = listOf(
-        MetaFeature(
-            "Metadata Editor",
-            "Edit song information",
-            Icons.Default.Edit
-        ),
-        MetaFeature(
-            "Cover Art Editor",
-            "Change album artwork",
-            Icons.Default.Image
-        ),
-        MetaFeature(
-            "Batch Editor",
-            "Edit multiple songs",
-            Icons.Default.Layers
-        ),
-        MetaFeature(
-            "Lyrics Editor",
-            "Manage song lyrics",
-            Icons.Default.MusicNote
-        ),
-        MetaFeature(
-            "Filename Editor",
-            "Rename audio files",
-            Icons.Default.Edit
-        ),
-        MetaFeature(
-            "Metadata Cleaner",
-            "Clean unwanted tags",
-            Icons.Default.DeleteSweep
-        ),
-        MetaFeature(
-            "Backup & Restore",
-            "Protect your metadata",
-            Icons.Default.Backup
-        )
-    )
 
     Scaffold(
         containerColor = DarkBackground,
@@ -346,7 +204,7 @@ fun MetaudioApp() {
                 containerColor = DarkSurface
             ) {
 
-                val items = listOf(
+                val labels = listOf(
                     "Home",
                     "Library",
                     "Editor",
@@ -360,26 +218,22 @@ fun MetaudioApp() {
                     Icons.Default.Settings
                 )
 
-                items.forEachIndexed { index, item ->
+                labels.forEachIndexed { index, label ->
 
                     NavigationBarItem(
                         selected = selectedTab == index,
-
                         onClick = {
                             selectedTab = index
                         },
-
                         icon = {
                             Icon(
                                 icons[index],
-                                contentDescription = item
+                                contentDescription = label
                             )
                         },
-
                         label = {
-                            Text(item)
+                            Text(label)
                         },
-
                         colors =
                             NavigationBarItemDefaults.colors(
                                 selectedIconColor = Orange,
@@ -397,50 +251,28 @@ fun MetaudioApp() {
 
         when (selectedTab) {
 
-            0 -> HomeScreen(
-                features = features,
-                onOpenLibrary = {
-                    selectedTab = 1
-                    openLibrary()
+            0 -> HomeLibraryScreen(
+                count = audioList.size,
+                onOpen = {
+                    musicPicker.launch(
+                        arrayOf("audio/*")
+                    )
                 },
                 modifier = Modifier.padding(padding)
             )
 
             1 -> LibraryScreen(
-                tracks = tracks,
-                currentIndex = currentIndex,
-                isPlaying = isPlaying,
-                onOpen = { openLibrary() },
-                onPlay = { playTrack(it) },
-                onToggle = { togglePlayback() },
-                onNext = {
-                    if (tracks.isNotEmpty()) {
-                        val next =
-                            (currentIndex + 1) % tracks.size
-                        playTrack(next)
-                    }
-                },
-                onPrevious = {
-                    if (tracks.isNotEmpty()) {
-                        val previous =
-                            if (currentIndex <= 0)
-                                tracks.lastIndex
-                            else currentIndex - 1
-
-                        playTrack(previous)
-                    }
-                },
-                currentPosition = currentPosition,
-                onSeek = {
-                    player.seekTo(it.toLong())
+                audioList = audioList,
+                currentAudio = currentAudio,
+                onSelect = { audio ->
+                    playAudio(audio)
                 },
                 modifier = Modifier.padding(padding)
             )
 
-            2 -> PlaceholderScreen(
-                "Metadata Editor",
-                "Select a music file from Library.",
-                Modifier.padding(padding)
+            2 -> EditorScreen(
+                currentAudio = currentAudio,
+                modifier = Modifier.padding(padding)
             )
 
             3 -> PlaceholderScreen(
@@ -452,12 +284,40 @@ fun MetaudioApp() {
     }
 }
 
-// HOME SCREEN
+fun getFileName(
+    context: android.content.Context,
+    uri: Uri
+): String {
+
+    var name = "Unknown Audio"
+
+    context.contentResolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME),
+        null,
+        null,
+        null
+    )?.use { cursor ->
+
+        if (cursor.moveToFirst()) {
+            val index = cursor.getColumnIndex(
+                OpenableColumns.DISPLAY_NAME
+            )
+
+            if (index >= 0) {
+                name = cursor.getString(index)
+                    ?: name
+            }
+        }
+    }
+
+    return name
+}
 
 @Composable
-fun HomeScreen(
-    features: List<MetaFeature>,
-    onOpenLibrary: () -> Unit,
+fun HomeLibraryScreen(
+    count: Int,
+    onOpen: () -> Unit,
     modifier: Modifier = Modifier
 ) {
 
@@ -468,48 +328,30 @@ fun HomeScreen(
             .padding(20.dp)
     ) {
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Text(
+            "METAUDIO",
+            color = Orange,
+            fontSize = 27.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
 
-            Column {
+        Text(
+            "Professional Audio Metadata Editor",
+            color = TextGray,
+            fontSize = 12.sp
+        )
 
-                Text(
-                    "METAUDIO",
-                    fontSize = 25.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Orange
-                )
-
-                Text(
-                    "Professional Audio Metadata Editor",
-                    fontSize = 11.sp,
-                    color = TextGray
-                )
-            }
-
-            Icon(
-                Icons.Default.GraphicEq,
-                contentDescription = null,
-                tint = Orange,
-                modifier = Modifier.size(35.dp)
-            )
-        }
-
-        Spacer(Modifier.height(26.dp))
+        Spacer(Modifier.height(25.dp))
 
         Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(
                 containerColor = DarkCard
-            )
+            ),
+            shape = RoundedCornerShape(22.dp)
         ) {
 
             Column(
-                modifier = Modifier.padding(20.dp)
+                Modifier.padding(22.dp)
             ) {
 
                 Text(
@@ -519,12 +361,10 @@ fun HomeScreen(
 
                 Text(
                     "YOUR METADATA.",
+                    color = Orange,
                     fontSize = 27.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Orange
+                    fontWeight = FontWeight.Bold
                 )
-
-                Spacer(Modifier.height(8.dp))
 
                 Text(
                     "Manage your music library with precision.",
@@ -534,12 +374,11 @@ fun HomeScreen(
                 Spacer(Modifier.height(18.dp))
 
                 Button(
-                    onClick = onOpenLibrary,
+                    onClick = onOpen,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Orange,
                         contentColor = Color.Black
-                    ),
-                    shape = RoundedCornerShape(12.dp)
+                    )
                 ) {
 
                     Icon(
@@ -557,221 +396,193 @@ fun HomeScreen(
             }
         }
 
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(25.dp))
 
         Text(
-            "TOOLS & FEATURES",
+            "MUSIC LIBRARY",
             color = TextWhite,
-            fontSize = 17.sp,
+            fontSize = 18.sp,
             fontWeight = FontWeight.Bold
         )
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
 
-        features.chunked(2).forEach { rowFeatures ->
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = DarkSurface
+            )
+        ) {
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
                 horizontalArrangement =
-                    Arrangement.spacedBy(12.dp)
+                    Arrangement.SpaceBetween
             ) {
 
-                rowFeatures.forEach { feature ->
+                Text(
+                    "Imported Audio",
+                    color = TextWhite
+                )
 
-                    FeatureCard(
-                        feature = feature,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                if (rowFeatures.size == 1) {
-                    Spacer(Modifier.weight(1f))
-                }
+                Text(
+                    "$count Songs",
+                    color = Orange,
+                    fontWeight = FontWeight.Bold
+                )
             }
-
-            Spacer(Modifier.height(12.dp))
         }
 
+        Spacer(Modifier.height(20.dp))
+
         Text(
-            "METAUDIO V1.1.0 • AUDIO LIBRARY",
-            color = TextGray,
-            fontSize = 10.sp
+            "AUDIO TOOLS",
+            color = TextWhite,
+            fontWeight = FontWeight.Bold
         )
+
+        Spacer(Modifier.height(12.dp))
+
+        val tools = listOf(
+            "Metadata Editor",
+            "Cover Art Editor",
+            "Batch Editor",
+            "Lyrics Editor",
+            "Filename Editor",
+            "Metadata Cleaner",
+            "Backup & Restore"
+        )
+
+        tools.forEach {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = DarkSurface
+                )
+            ) {
+                Text(
+                    it,
+                    color = Orange,
+                    modifier = Modifier.padding(16.dp)
+                )
+            }
+        }
     }
 }
 
-// LIBRARY SCREEN
-
 @Composable
 fun LibraryScreen(
-    tracks: List<AudioTrack>,
-    currentIndex: Int,
-    isPlaying: Boolean,
-    onOpen: () -> Unit,
-    onPlay: (Int) -> Unit,
-    onToggle: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
-    currentPosition: Float,
-    onSeek: (Float) -> Unit,
+    audioList: List<AudioItem>,
+    currentAudio: AudioItem?,
+    onSelect: (AudioItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
-
-    val currentTrack = tracks.getOrNull(currentIndex)
-
-    var seekPosition by remember(currentIndex) {
-        mutableFloatStateOf(currentPosition)
-    }
-
-    LaunchedEffect(currentPosition) {
-        seekPosition = currentPosition
-    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(18.dp)
+            .padding(16.dp)
     ) {
 
         Text(
             "MUSIC LIBRARY",
-            fontSize = 23.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = Orange
+            color = Orange,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold
         )
 
         Text(
-            "${tracks.size} audio files",
-            color = TextGray,
-            fontSize = 12.sp
+            "${audioList.size} audio files",
+            color = TextGray
         )
-
-        Spacer(Modifier.height(16.dp))
-
-        Button(
-            onClick = onOpen,
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Orange,
-                contentColor = Color.Black
-            )
-        ) {
-
-            Icon(
-                Icons.Default.FolderOpen,
-                contentDescription = null
-            )
-
-            Spacer(Modifier.width(8.dp))
-
-            Text("ADD MUSIC FILES")
-        }
 
         Spacer(Modifier.height(15.dp))
 
-        if (tracks.isEmpty()) {
+        if (audioList.isEmpty()) {
 
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .weight(1f),
+                Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
 
-                Column(
-                    horizontalAlignment =
-                        Alignment.CenterHorizontally
-                ) {
-
-                    Icon(
-                        Icons.Default.AudioFile,
-                        contentDescription = null,
-                        tint = Orange,
-                        modifier = Modifier.size(55.dp)
-                    )
-
-                    Spacer(Modifier.height(12.dp))
-
-                    Text(
-                        "Your library is empty",
-                        color = TextWhite,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Text(
-                        "Add music to get started.",
-                        color = TextGray
-                    )
-                }
+                Text(
+                    "No music imported yet.\nOpen Music Library from Home.",
+                    color = TextGray
+                )
             }
 
         } else {
 
             LazyColumn(
-                modifier = Modifier.weight(1f),
                 verticalArrangement =
-                    Arrangement.spacedBy(9.dp)
+                    Arrangement.spacedBy(10.dp)
             ) {
 
-                itemsIndexed(tracks) { index, track ->
+                items(
+                    audioList,
+                    key = { it.uri.toString() }
+                ) { audio ->
 
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                onPlay(index)
+                                onSelect(audio)
                             },
                         colors = CardDefaults.cardColors(
                             containerColor =
-                                if (index == currentIndex)
+                                if (currentAudio?.uri == audio.uri)
                                     Color(0xFF393027)
-                                else DarkSurface
+                                else
+                                    DarkSurface
                         ),
-                        shape = RoundedCornerShape(13.dp)
+                        shape = RoundedCornerShape(14.dp)
                     ) {
 
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(13.dp),
+                            Modifier.padding(14.dp),
                             verticalAlignment =
                                 Alignment.CenterVertically
                         ) {
 
                             Icon(
-                                if (index == currentIndex && isPlaying)
-                                    Icons.Default.GraphicEq
-                                else Icons.Default.MusicNote,
+                                Icons.Default.MusicNote,
                                 contentDescription = null,
                                 tint = Orange,
-                                modifier = Modifier.size(29.dp)
+                                modifier = Modifier.size(35.dp)
                             )
 
                             Spacer(Modifier.width(12.dp))
 
                             Column(
-                                modifier = Modifier.weight(1f)
+                                Modifier.weight(1f)
                             ) {
 
                                 Text(
-                                    track.title,
+                                    audio.title,
                                     color = TextWhite,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    fontWeight = FontWeight.Bold
                                 )
 
                                 Text(
-                                    track.artist,
+                                    audio.artist,
                                     color = TextGray,
-                                    fontSize = 11.sp,
-                                    maxLines = 1
+                                    fontSize = 12.sp
+                                )
+
+                                Text(
+                                    audio.album,
+                                    color = TextGray,
+                                    fontSize = 10.sp
                                 )
                             }
 
                             Text(
-                                formatDuration(track.duration),
-                                color = TextGray,
+                                formatDuration(audio.duration),
+                                color = Orange,
                                 fontSize = 11.sp
                             )
                         }
@@ -779,159 +590,54 @@ fun LibraryScreen(
                 }
             }
         }
-
-        // MINI PLAYER
-
-        if (currentTrack != null) {
-
-            Spacer(Modifier.height(12.dp))
-
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = DarkCard
-                ),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-
-                Column(
-                    modifier = Modifier.padding(15.dp)
-                ) {
-
-                    Text(
-                        currentTrack.title,
-                        color = TextWhite,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-
-                    Text(
-                        currentTrack.artist,
-                        color = TextGray,
-                        fontSize = 11.sp
-                    )
-
-                    val duration =
-                        currentTrack.duration.toFloat()
-                            .coerceAtLeast(1f)
-
-                    Slider(
-                        value = seekPosition.coerceIn(
-                            0f,
-                            duration
-                        ),
-                        onValueChange = {
-                            seekPosition = it
-                        },
-                        onValueChangeFinished = {
-                            onSeek(seekPosition)
-                        },
-                        valueRange = 0f..duration,
-                        colors = SliderDefaults.colors(
-                            thumbColor = Orange,
-                            activeTrackColor = Orange
-                        )
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement =
-                            Arrangement.SpaceEvenly,
-                        verticalAlignment =
-                            Alignment.CenterVertically
-                    ) {
-
-                        IconButton(
-                            onClick = onPrevious
-                        ) {
-                            Icon(
-                                Icons.Default.SkipPrevious,
-                                contentDescription = "Previous",
-                                tint = TextWhite
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onToggle
-                        ) {
-                            Icon(
-                                if (isPlaying)
-                                    Icons.Default.Pause
-                                else Icons.Default.PlayArrow,
-                                contentDescription = "Play/Pause",
-                                tint = Orange,
-                                modifier = Modifier.size(38.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onNext
-                        ) {
-                            Icon(
-                                Icons.Default.SkipNext,
-                                contentDescription = "Next",
-                                tint = TextWhite
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
-// FEATURE CARD
-
 @Composable
-fun FeatureCard(
-    feature: MetaFeature,
+fun EditorScreen(
+    currentAudio: AudioItem?,
     modifier: Modifier = Modifier
 ) {
 
-    Card(
+    Column(
         modifier = modifier
-            .height(125.dp)
-            .clickable {},
-        shape = RoundedCornerShape(17.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = DarkSurface
-        )
+            .fillMaxSize()
+            .padding(22.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(14.dp),
-            verticalArrangement =
-                Arrangement.SpaceBetween
-        ) {
+        Icon(
+            Icons.Default.Edit,
+            contentDescription = null,
+            tint = Orange,
+            modifier = Modifier.size(50.dp)
+        )
 
-            Icon(
-                feature.icon,
-                contentDescription = null,
-                tint = Orange,
-                modifier = Modifier.size(27.dp)
-            )
+        Spacer(Modifier.height(16.dp))
 
-            Column {
+        Text(
+            "METADATA EDITOR",
+            color = Orange,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold
+        )
 
-                Text(
-                    feature.title,
-                    color = TextWhite,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp
-                )
+        Spacer(Modifier.height(12.dp))
 
-                Text(
-                    feature.subtitle,
-                    color = TextGray,
-                    fontSize = 10.sp
-                )
-            }
-        }
+        Text(
+            currentAudio?.title
+                ?: "Select a song from Library first.",
+            color = TextWhite
+        )
+
+        Text(
+            "Full metadata editing will be implemented in the next stage.",
+            color = TextGray,
+            fontSize = 12.sp
+        )
     }
 }
-
-// PLACEHOLDER
 
 @Composable
 fun PlaceholderScreen(
@@ -944,33 +650,40 @@ fun PlaceholderScreen(
         modifier = modifier
             .fillMaxSize()
             .padding(24.dp),
-        verticalArrangement =
-            Arrangement.Center,
-        horizontalAlignment =
-            Alignment.CenterHorizontally
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
 
         Icon(
-            Icons.Default.AudioFile,
+            Icons.Default.Settings,
             contentDescription = null,
             tint = Orange,
-            modifier = Modifier.size(55.dp)
+            modifier = Modifier.size(50.dp)
         )
-
-        Spacer(Modifier.height(16.dp))
 
         Text(
             title,
             color = TextWhite,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold
+            fontSize = 22.sp
         )
-
-        Spacer(Modifier.height(8.dp))
 
         Text(
             description,
             color = TextGray
         )
     }
+}
+
+fun formatDuration(
+    milliseconds: Long
+): String {
+
+    val seconds = milliseconds / 1000
+    val minutes = seconds / 60
+    val remainingSeconds = seconds % 60
+
+    return "%02d:%02d".format(
+        minutes,
+        remainingSeconds
+    )
 }
